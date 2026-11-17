@@ -346,7 +346,9 @@ uint8 FreeQuestLogSlotValue::Calculate()
         numQuest++;
     }
 
-    return MAX_QUEST_LOG_SIZE - numQuest;
+    // Custom: Quests.LogSize slots are usable, not all MAX_QUEST_LOG_SIZE (255 with the larger quest log)
+    uint16 size = Player::GetQuestLogSize();
+    return numQuest >= size ? 0 : uint8(size - numQuest);
 }
 
 uint32 DialogStatusValue::getDialogStatus(Player* bot, int32 questgiver, uint32 questId)
