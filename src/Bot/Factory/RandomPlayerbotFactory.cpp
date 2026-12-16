@@ -750,6 +750,10 @@ void RandomPlayerbotFactory::CreateRandomBots()
             if (cls == CLASS_HERO)
                 continue;
 
+            // Custom: WHE F-172, the bot AI has no strategies for Demon Hunters yet
+            if (cls == CLASS_DEMON_HUNTER)
+                continue;
+
             // skip disabled with config classes
             if ((1 << (cls - 1)) & sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_CLASSMASK))
                 continue;
