@@ -786,6 +786,10 @@ void RandomPlayerbotFactory::CreateRandomBots()
             if ((1 << (cls - 1)) & sWorld->getIntConfig(CONFIG_CHARACTER_CREATING_DISABLED_CLASSMASK))
                 continue;
 
+            // Custom: WHE F-004, the bot AI has no strategies for Monks yet
+            if (cls == CLASS_MONK)
+                continue;
+
             Player* playerBot = factory.CreateRandomBot(session, cls, nameCache);
             if (!playerBot)
             {
