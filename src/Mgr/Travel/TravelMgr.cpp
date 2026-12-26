@@ -4726,10 +4726,32 @@ void TravelMgr::PrepareDestinationCache()
 
     LOG_INFO("playerbots", "Preparing destination caches for {} levels...", maxLevel);
     // Temporary map to group creatures by entry and area
-    std::map<std::tuple<uint16, int32, int32, int32>, std::vector<CreatureData>> tempLocsCache;
+    std::map<std::tuple<uint16, int32, int32, int32>, std::vector<CreatureData const*>> tempLocsCache;
     std::map<uint32, std::map<uint32, std::vector<WorldLocation>>> tempCreatureCache;
-    for (auto const& [guid, creatureData] : sObjectMgr->GetAllCreatureData())
+
+    // Custom (WHE): Map::GetAreaId creates the spawn's grid, and a created grid keeps its tile's terrain, vmap and mmap
+    // for good (grids never unload), so asking it for every spawn on the bot maps loaded every such tile (~6 GB on War's
+    // continents). Ordinary spawns now read their area from the tile's terrain file alone, visiting the spawns tile by
+    // tile so that only one tile's terrain is held at a time. Flight masters and innkeepers still use GetAreaId: their
+    // zone picks the bots' hubs, and only vmaps know the zone of one inside a building (Ironforge in Dun Morogh).
+    using TileKey = std::tuple<uint16, uint32, uint32>;
+    auto tileOf = [](CreatureData const& data)
     {
+        GridCoord const grid = Acore::ComputeGridCoord(data.posX, data.posY);
+        return TileKey(data.mapid, grid.x_coord, grid.y_coord);
+    };
+    std::vector<std::pair<ObjectGuid::LowType, CreatureData const*>> spawnList;
+    spawnList.reserve(sObjectMgr->GetAllCreatureData().size());
+    for (auto const& [spawnGuid, spawnData] : sObjectMgr->GetAllCreatureData())
+        spawnList.emplace_back(spawnGuid, &spawnData);
+    std::sort(spawnList.begin(), spawnList.end(),
+        [&tileOf](auto const& a, auto const& b) { return tileOf(*a.second) < tileOf(*b.second); });
+    TileKey terrainTile(UINT16_MAX, 0, 0);
+    std::unique_ptr<GridTerrainData> terrain;
+
+    for (auto const& [guid, creatureDataPtr] : spawnList)
+    {
+        CreatureData const& creatureData = *creatureDataPtr;
         CreatureTemplate const* creatureTemplate = sObjectMgr->GetCreatureTemplate(creatureData.id);
         if (!creatureTemplate)
             continue;
@@ -4749,7 +4771,29 @@ void TravelMgr::PrepareDestinationCache()
         if (!map)
             continue;
 
-        AreaTableEntry const* area = sAreaTableStore.LookupEntry(map->GetAreaId(PHASEMASK_NORMAL, x, y, z));
+        uint32 spawnAreaId = 0;
+        if (creatureTemplate->npcflag & (UNIT_NPC_FLAG_FLIGHTMASTER | UNIT_NPC_FLAG_INNKEEPER))
+            spawnAreaId = map->GetAreaId(PHASEMASK_NORMAL, x, y, z);
+        else
+        {
+            TileKey const tile = tileOf(creatureData);
+            if (tile != terrainTile)
+            {
+                terrainTile = tile;
+                terrain = std::make_unique<GridTerrainData>();
+                std::string const mapFile = Acore::StringFormat("{}maps/{:03}{:02}{:02}.map", sWorld->GetDataPath(),
+                    mapId, std::get<1>(tile), std::get<2>(tile));
+                if (terrain->Load(mapFile) != TerrainMapDataReadResult::Success)
+                    terrain.reset();
+            }
+            if (terrain)
+                spawnAreaId = terrain->getArea(x, y);
+            if (!spawnAreaId) // as Map::GetAreaId falls back
+                if (MapEntry const* mapEntry = sMapStore.LookupEntry(mapId))
+                    spawnAreaId = mapEntry->linked_zone;
+        }
+
+        AreaTableEntry const* area = sAreaTableStore.LookupEntry(spawnAreaId);
         if (!area)
             continue;
 
@@ -4772,7 +4816,7 @@ void TravelMgr::PrepareDestinationCache()
             int32 roundX = static_cast<int32>(std::lround(x / 50.0f));
             int32 roundY = static_cast<int32>(std::lround(y / 50.0f));
             int32 roundZ = static_cast<int32>(std::lround(z / 50.0f));
-            tempLocsCache[std::make_tuple(mapId, roundX, roundY, roundZ)].push_back(creatureData);
+            tempLocsCache[std::make_tuple(mapId, roundX, roundY, roundZ)].push_back(&creatureData);
             tempCreatureCache[templateEntry][areaId].push_back(WorldLocation(mapId, x, y, z));
         }
         // FLIGHT MASTERS
@@ -4890,18 +4934,20 @@ void TravelMgr::PrepareDestinationCache()
         }
     }
 
+    terrain.reset();
+
     // Process temporary caches
     for (auto const& [gridTuple, creatureDataList] : tempLocsCache)
     {
         if (creatureDataList.size() >= 2)
         {
-            CreatureTemplate const* creatureTemplate = sObjectMgr->GetCreatureTemplate(creatureDataList[0].id);
+            CreatureTemplate const* creatureTemplate = sObjectMgr->GetCreatureTemplate(creatureDataList[0]->id);
             uint32 level = (creatureTemplate->minlevel + creatureTemplate->maxlevel + 1) / 2;
 
             std::vector<WorldPosition> spawns;
             spawns.reserve(creatureDataList.size());
-            for (CreatureData const& creatureData : creatureDataList)
-                spawns.emplace_back(std::get<0>(gridTuple), creatureData.posX, creatureData.posY, creatureData.posZ);
+            for (CreatureData const* creatureData : creatureDataList)
+                spawns.emplace_back(std::get<0>(gridTuple), creatureData->posX, creatureData->posY, creatureData->posZ);
 
             // A real spawn, not the grid key * 50, which can be up to 25 yd in the air or underground.
             WorldLocation const loc = WorldPosition(spawns, WP_MEAN_CENTROID);
