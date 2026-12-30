@@ -210,6 +210,10 @@ bool AttackersValue::IsPossibleTarget(Unit* attacker, Player* bot, float /*range
         if (c->IsInEvadeMode())
             return false;
 
+        // Custom: the Lich King chasing the group out of Halls of Reflection is run from, not fought (ICC's is 36597)
+        if (c->GetEntry() == 36954)
+            return false;
+
         bool leaderHasThreat = false;
         if (bot->GetGroup() && botAI->GetMaster())
             leaderHasThreat = attacker->GetThreatMgr().GetThreat(botAI->GetMaster());
